@@ -130,3 +130,7 @@ Free Trial終了時にA1合計が2 OCPU・12GBを超えていると、Oracle公�
 ## 関連Issue
 
 - [#96 Linux: OBSをFFmpeg直接配信へ置き換え、Oracle A1で720p30を安定化する](https://github.com/azumag/soviet_now/issues/96)
+
+## 関連ページ
+
+- [ラジオ出力ガードとTwitch Closed Captions](Radio-Output-Guard-and-Twitch-Closed-Captions)
