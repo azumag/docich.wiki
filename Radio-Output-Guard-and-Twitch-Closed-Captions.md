@@ -1,20 +1,23 @@
-# ラジオ出力ガードとTwitch Closed Captions
+# ラジオ出力ガード、Say安定化、Twitch Closed Captions
 
 最終更新: 2026-08-15
 
 ## 概要
 
-ラジオ生成時にモデルのthinking、Web検索の途中経過、tool traceが読み上げへ混入する問題を防ぎ、その同じVOICEVOX日本語音声に同期した短い英語字幕を、OBSや字幕専用proxyを使わずTwitchへ送る構成を実装した。
+ラジオ生成時にモデルのthinking、Web検索の途中経過、tool traceが読み上げへ混入する問題を防ぎ、VOICEVOX合成の競合でSayが失敗する問題を抑え、その同じ日本語音声に同期した短い英語字幕をOBSや字幕専用proxyなしでTwitchへ送る構成を実装した。
 
-今回の変更は次の2本立てである。
+今回の変更は次の3本立てである。
 
 1. **ラジオ出力ガード** — モデルの混合出力から完成原稿だけを取り出し、判断できない出力は読み上げない。
-2. **ネイティブClosed Captions** — VOICEVOXの音声チャンクと英語字幕を対応させ、カスタムFFmpegでCEA-608/A/53字幕としてH.264へ埋め込む。
+2. **Say/VOICEVOX安定化** — 前景音声を背景ラジオ生成より優先し、競合時はラジオを安全に延期して再試行する。
+3. **ネイティブClosed Captions** — VOICEVOXの音声チャンクと英語字幕を対応させ、カスタムFFmpegでCEA-608/A/53字幕としてH.264へ埋め込む。
 
 > [!IMPORTANT]
-> コード、非配信PoC、対象回帰試験までは完了している。Wiki掲載時点では、本番VMへの配置、サービス再起動、Twitch実配信、CCボタンによる表示確認は実施していない。
+> Say優先制御は本番runtimeへ無停止反映済みで、新しく起動される読み上げから有効である。字幕コードとUbuntu 24.04/ARM64 binaryは実装・検証済みで、binaryだけを本番VMの隔離directoryへ配置した。ライブ配信はstock FFmpegのままで、字幕flag、有効化、サービス再起動、TwitchのCCボタン確認は実施していない。
 
 関連Issue: [#1 FFmpeg直配信でVOICEVOX日本語音声と同期した英語Closed CaptionsをTwitchへ送信する](https://github.com/azumag/docich/issues/1)
+
+実装PR: [soviet_now #98](https://github.com/azumag/soviet_now/pull/98)（Twitch実配信ゲート前のDraft）
 
 ## 発端: thinkingが読み上げられる経路
 
@@ -34,7 +37,10 @@ flowchart LR
     M["Model / web search output"] --> G["Final-output guard"]
     G -->|"completed script only"| R["Radio parser / sanitizer"]
     R --> J["Japanese speech chunks"]
-    J --> V["VOICEVOX synthesis"]
+    J --> Q["Foreground-priority synth lock"]
+    D["Deferred radio render"] --> Q
+    Q -->|"foreground"| V["VOICEVOX synthesis"]
+    Q -->|"radio yields / retries"| D
     J --> T["Local JA to EN translation"]
     T --> P["Strict 32 x 2 caption plan"]
     P -->|"prepare / commit / clear"| S["Private Unix socket"]
@@ -70,7 +76,34 @@ flowchart LR
 
 実ログの混合出力をガードへ通すと完成原稿だけが残り、tool-onlyログは0バイトになることを確認した。
 
-## 2. Twitch Closed Captions
+## 2. Say/VOICEVOX安定化
+
+### 原因
+
+ラジオ原稿の事前音声生成と、コメント・改善進捗などの前景音声が、同じVOICEVOX合成lockを使っていた。長いラジオが連続してlockを再取得すると、前景側は従来の短い待ち時間を超えて合成を断念し、生成成功済みの原稿でもSayの最終失敗として残ることがあった。
+
+警告側にも、現在の連続失敗ではなくdebug log内の過去の文字列を累計する問題があり、回復後も「失敗中」という警告を繰り返すことがあった。
+
+### 優先制御と再試行
+
+| 対象 | 動作 |
+|---|---|
+| コメント・改善進捗などの前景音声 | PIDと時刻を持つpriority waiterを公開し、VOICEVOX lockを最大180秒待つ |
+| 背景ラジオrender | priority waiterを検出したら新規合成を開始せず、終了code 75で順番を譲る |
+| 長いラジオ | チャンク境界ごとに合成lockを解放し、前景音声が割り込めるようにする |
+| 延期されたラジオ | 30秒から最大300秒の指数backoffで再試行し、原稿を破棄しない |
+| stale waiter / lock | PID生存とheartbeatを確認し、所有者不在の古い状態だけを回収する |
+| 失敗警告 | `played.log` の連続した最終失敗だけを数え、成功またはskipで0へ戻す |
+
+変更の中心は `say_enqueue.sh`、`broadcast/radio_state.sh`、`workers/audio_worker.sh` で、回帰試験はpriority、fairness、render retry、deferred queue、最終失敗警告を分けている。
+
+### 本番反映状況
+
+Say優先制御の3ファイルはcommit `9a0cf1916` の内容を本番runtimeへ配置し、backup `backups/codex-radio-say-reliability-20260815_0042` を保存した。配信とゲームは再起動していない。
+
+`say_enqueue.sh` は発話ごとに新しく起動されるため、優先waiterと長い待ち時間は配置後の発話から有効になる。常駐中の `audio_worker.sh` が読み込んだ警告集計関数だけは、次回の承認付きreloadまで旧processのままである。配置後のdebug logには新しい合成失敗・起動失敗・再試行上限がなく、00:43と01:10のラジオも `played` で完了し、旧警告は00:44以降増えていないことを確認した。
+
+## 3. Twitch Closed Captions
 
 ### 字幕生成
 
@@ -163,7 +196,7 @@ libcaptionのMIT noticeはカスタムFFmpegのdocument directoryへ同梱する
 - `prepare` / `commit` / `clear`
 - helperが欠落した部分配置またはrollback途中の状態
 
-字幕はLinux、VOICEVOX、通常再生、実socketのすべてが揃う場合だけ動作する。WAV再生やrender-only経路では開始しない。
+字幕はLinux、VOICEVOX、実socket、実再生のすべてが揃う場合だけ動作する。単一の `--wav` 再生とrender-only生成中は開始しない。Deferred radioはrender-onlyで作った個別WAVと日本語チャンクのbundleを実際にplaylist再生する時だけ、同じチャンク境界で字幕を開始する。
 
 ## 検証結果
 
@@ -174,24 +207,34 @@ libcaptionのMIT noticeはカスタムFFmpegのdocument directoryへ同梱する
 - 実ログの混合出力: 完成原稿だけを抽出
 - 実ログのtool-only出力: 0バイトへ破棄
 
+### Say/ラジオ安定化
+
+- foreground priority / stale waiter / timeoutの試験: 成功
+- background radioのyieldと再取得のfairness試験: 成功
+- render-onlyの終了code 75とbackoff試験: 成功
+- deferred queueを破棄せず再生する試験: 成功
+- 成功後に過去の失敗警告をリセットする試験: 成功
+- 字幕用WAV bundleの音声・チャンク件数と順序試験: 成功
+- 本番配置後の新規failure signal: 0件（2026-08-15 01:32 JST確認時点）
+
 ### 字幕コード
 
-- 翻訳・計画・IPC単体試験: 12件成功
-- shell同期・失敗継続・タイムアウト回復試験: 5件成功
-- direct-stream feature flag・能力確認・path安全性試験: 21件成功
-- 既存VOICEVOX優先度・ロック・コメント割込試験: 成功
+- 翻訳・計画・IPC、shell同期、direct-stream、出力ガード: Python 46件成功
+- direct overlay、外部音声、TwiCa proxy: Node 33件成功
+- Say/ラジオ: shell 6 suite成功
 - shell syntax、Python compile、ShellCheck、diff whitespace検査: 成功
 
-### 固定英文PoC
+### Ubuntu 24.04 / ARM64固定英文PoC
 
-外部配信をせず、5秒のtest patternへ `Fixed caption proof of concept.` を埋め込んだ。
+本番と同じUbuntu 24.04 / ARM64でbuildし、外部配信をせず5秒のtest patternへ `Fixed caption proof of concept.` を埋め込んだ。`build.sh` は `docichcc` だけでなく、既存配信に必要な`x11grab`、PulseAudio、libx264 `a53cc`、RTMPも終了前に検査する。
 
 | 確認項目 | 結果 |
 |---|---:|
-| prepare | 297.806ms |
-| commit | 0.010ms |
-| clear | 71.456ms |
-| A/53 payload | 55件 |
+| CPU architecture | ARM aarch64 |
+| prepare | 297.269ms |
+| commit | 0.009ms |
+| clear | 66.598ms |
+| A/53 payload | 51件 |
 | libcaptionによる英文再復号 | 成功 |
 | stale socketの置換 | 成功 |
 | 稼働中socketの置換拒否 | 成功 |
@@ -202,24 +245,40 @@ libcaptionのMIT noticeはカスタムFFmpegのdocument directoryへ同梱する
 | 確認項目 | 結果 |
 |---|---:|
 | lifecycle | 20回成功 |
-| prepare p95 | 301.923ms |
-| commit p95 | 37.903ms |
-| clear p95 | 102.748ms |
+| prepare p95 | 303.980ms |
+| commit p95 | 37.991ms |
+| clear p95 | 103.885ms |
 | 判定上限 | 500ms |
 | A/53 payload | 260件 |
 | 1件目と20件目の英文再復号 | 成功 |
 
-既存の全体test suiteには元からfailure 97件・error 2件がある。変更前後の比較で件数は増えておらず、今回の対象試験は個別に成功している。
+### 本番VM上の隔離PoC
 
-## 本番導入手順
+同じARM64 binaryを `/home/ubuntu/build/docich-cc-c13837ddf` へversion付きで配置した。live設定やruntime codeへは接続せず、本番VM内のtest patternだけで次を確認した。
+
+| 確認項目 | 結果 |
+|---|---:|
+| SHA-256 | `524da1b8766dc7804090612ee9492a586df8438a3155d3918c8bde10013d42e1` |
+| 動的library不足 | なし |
+| `docichcc` / `x11grab` / PulseAudio / libx264 / RTMP | すべて確認 |
+| prepare | 299.988ms |
+| commit | 0.011ms |
+| clear | 66.474ms |
+| A/53 payload | 56件 |
+| 固定英文再復号 | 成功 |
+| PoC後の既存配信 | 同じPID、30fps、speed 1.0で継続 |
+
+## 本番字幕有効化手順
 
 > [!CAUTION]
 > package導入、binary配置、サービスreload/restart、実配信切替は本番へ影響するため、コード検証とは分けて承認して実施する。
 
-1. 本番VMで固定版FFmpeg/libcaptionをbuildする。
-2. `poc.sh` と `stress_poc.sh` を外部配信なしで実行する。
-3. カスタムFFmpeg pathを設定するが、`DOCICH_CC_ENABLED=0` のままdirect-stream validateを通す。
-4. カナリアでのみ `DOCICH_CC_ENABLED=1` にし、socket modeとstatusの `closed_captions.active` を確認する。
+本番一致のbuild、隔離配置、非配信固定英文PoCまでは完了している。次の操作からlive processへ影響するため、別の明示承認を得て実施する。
+
+1. runtime codeをcommit `c13837ddf` と一致させる。現在の `/home/ubuntu/soren` には字幕codeをまだ配置しない。
+2. `SOREN_DIRECT_STREAM_FFMPEG_BIN` だけをversion付きbinaryへ向け、`DOCICH_CC_ENABLED=0` のままdirect-stream validateを通す。
+3. 計画したカナリア時間にdirect streamを再起動し、字幕OFFで映像・音声・30fps・speedを確認する。
+4. カナリアで `DOCICH_CC_ENABLED=1` にし、socket modeとstatusの `closed_captions.active` を確認する。
 5. Twitch playerのCCボタンから英語字幕を表示・非表示できることを確認する。
 6. 固定英文の後、通常の日本語発話20件で、意味、順序、改行、clear、音声無回帰を確認する。
 7. 翻訳停止、thinking混入、socket切断、古いexecutionIdを注入し、映像と日本語音声が継続することを確認する。
@@ -229,12 +288,16 @@ libcaptionのMIT noticeはカスタムFFmpegのdocument directoryへ同梱する
 
 | ゲート | 状態 |
 |---|---|
-| thinking/tool traceの読み上げ防止 | 実装・実ログ確認済み |
+| thinking/tool traceの読み上げ防止 | 実装・実ログfixture確認済み。本番runtime未配置 |
+| Say foreground priority | 本番runtimeへ無停止配置済み |
+| audio_workerの新しい連続失敗集計 | code配置済み。常駐processは次回reloadから有効 |
 | strict translation / IPC / execution guard | 実装・単体試験済み |
-| カスタムFFmpeg build | ローカル確認済み |
-| 固定英文のA/53埋め込みと再復号 | 確認済み |
-| 20回連続・p95 500ms以内 | ローカル確認済み |
-| 本番VMへの配置 | 未実施 |
+| カスタムFFmpeg build | Ubuntu 24.04 / ARM64で確認済み |
+| 固定英文のA/53埋め込みと再復号 | build環境・本番VMの両方で確認済み |
+| 20回連続・p95 500ms以内 | 隔離環境で確認済み |
+| 本番VMへのbinary隔離配置 | 完了。live path未選択 |
+| `/home/ubuntu/soren`への字幕code配置 | 未実施 |
+| 字幕flagとlive process | OFF・stock FFmpegのまま |
 | TwitchのCCボタン | 未確認 |
 | 実配信で通常発話20件 | 未確認 |
 | 実配信の切断・再接続復帰 | 未確認 |
