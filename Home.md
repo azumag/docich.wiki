@@ -134,3 +134,4 @@ Free Trial終了時にA1合計が2 OCPU・12GBを超えていると、Oracle公�
 ## 関連ページ
 
 - [ラジオ出力ガード、Say安定化、Twitch Closed Captions](Radio-Output-Guard-and-Twitch-Closed-Captions)
+- [マルチゲーム基盤とSoren統合](Multi-game-Architecture-and-Soren-Integration)
