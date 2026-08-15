@@ -85,8 +85,10 @@ docichのbrowser adapterから呼ぶと二重所有になる。
 - system serviceのMainPID直下にsingleton daemonがいることをPID parent/cgroupで確認した。
 - status scriptのBSD/GNU `stat`差を修正した。
 
-[soviet_now PR #100](https://github.com/azumag/soviet_now/pull/100) 後、workerは7/7、
-game countは複数のGAME OVERを越えて進み続けた。
+[soviet_now PR #100](https://github.com/azumag/soviet_now/pull/100) 後、game countは
+複数のGAME OVERを越えて進み続けた。PR #104/#105配置後の最終確認では、system serviceの
+MainPID配下にmain loop、改善daemon、chat、YouTube、audio、deadline、radio、predictionの
+8 workerが存在する。
 
 ## 改善失敗時のbatch回復
 
@@ -112,8 +114,26 @@ flowchart LR
 gameplayはjob成功/失敗のどちらでも継続する。
 
 本番thresholdは意図的に100 gamesのままである。検証のために下げず、次の自然なcycleを
-構造化状態で確認する。実装と48件のfocused tests、本番配置は完了しているが、次回自然cycleの
-成功/失敗後にlock/backoffが保持される証拠は継続観測項目である。
+構造化状態で確認した。game 41432で自然にcount=100へ到達し、対象strategy hash
+`182f9ad3954d`のlockとretry snapshotが作られた。`failed_no_apply`後も両方は同じ
+count/hashのまま残り、ゲームはgame 41445以降へ進んだ。
+
+本番観測中、main loopと改善daemonが同じlockをほぼ同時に拾い、改善runtimeが二重起動する
+競合も確認された。[soviet_now PR #104](https://github.com/azumag/soviet_now/pull/104) で、
+spawn mutex取得後にauthoritative stateを再確認し、実際のruntime script名もlive/stale判定へ
+追加した。配置後の自然再試行はdaemonを親とする1 processだけで起動した。
+
+[soviet_now PR #105](https://github.com/azumag/soviet_now/pull/105) では、実装・修正段階の
+連続モデル無応答をclean sandboxの次fresh retryへ進め、失敗回数をlockとretry snapshotへ
+永続化した。本番では最初の失敗後にcount=1 / 5分、次の自然再試行後にcount=2 / 10分へ
+増加することを確認した。2回目もgame 41447で単一processとして起動し、終了時にもゲームは
+MOVE/DROPを継続した。これにより、待機満了ごとにcount=1へ戻って短周期失敗を繰り返す問題と、
+入力100 gamesを失う問題は解消された。待機は300秒を基準に指数増加し、上限は160分である。
+
+2026-08-15の最終切り分けでは、local LiteLLM healthは正常だが、改善用primary、fallback、
+last-resortの3経路はいずれもrate-limit/quota分類で応答ファイルを生成できなかった。これは
+repositoryやgame loopの失敗ではなく外部AI利用枠の状態である。復旧までは同じbatchを保持して
+指数backoffで再試行し、strategyを変更せずgame/audio/stream/captionを継続する。
 
 ## 安全な本番監視
 
@@ -157,12 +177,14 @@ local testだけでも、VMへ手動配置しただけでも完了ではない�
 | [soviet_now #101](https://github.com/azumag/soviet_now/pull/101) | failed improvement batch recovery |
 | [soviet_now #102](https://github.com/azumag/soviet_now/pull/102) | caption response protocol validation |
 | [soviet_now #103](https://github.com/azumag/soviet_now/pull/103) | caption plan schema / 32×2 hard bound |
+| [soviet_now #104](https://github.com/azumag/soviet_now/pull/104) | dual-spawner mutex recheck / runtime process detection |
+| [soviet_now #105](https://github.com/azumag/soviet_now/pull/105) | fresh retry continuation / persistent exponential backoff count |
 | [docich #2](https://github.com/azumag/docich/pull/2) | generic multi-game foundation |
 | [docich #3](https://github.com/azumag/docich/pull/3) | current handoff + reusable native captions |
 
 Current main:
 
-- `soviet_now`: `b647179983bca7520ad3a53a83d218fa7a8aa36e`
+- `soviet_now`: `d2658650ac577956b6115a81f0e01e5c53654cbe`
 - `docich`: `4b7d10e97cb36e7c78714c85c71f34a9ed5109ad`
 
 ## Verification and known debt
