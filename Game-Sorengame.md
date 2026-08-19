@@ -61,21 +61,55 @@ viewer 専用として動く。`binary = "auto"` は `chromium` /
 (選択肢: snap 版 chromium の導入、または soren の Playwright chromium
 (`~/.cache/ms-playwright/`) を `[browser] binary` に指定して共用する)。
 
-## AI モデルラダー (ラジオ pre-pass / 改善ループ)
+## 本番 AI モデルフォールバックチェーン (参考情報、2026-08-19 時点)
 
-soviet_now の AI 呼び出しは複数モデルへの多段フォールバック (バックオフ付き) を持つ。
-ラジオ本文生成は `RADIO_AGENTS` (local を含む) を使い、**pre-pass (事前調査) と
-Codex 改善ループは local を除いた以下の 4 段ラダー**を順に試行する:
+soviet_now 側の実装は上記の通り読み取り専用として扱うが、本番 VM 上の AI ディスパッチ
+(ラジオ生成・コメント応答) がどのモデルを順に試すかは、運用上よく参照するため参考情報として
+ここに記す。実体は `soren-litellm` (VM 上の litellm プロキシ、port 4100) と soviet_now
+`.env` の `RADIO_AGENTS` / `COMMENT_AGENTS` であり、いずれも docich 側からは変更しない
+soviet_now 管轄の設定である。
+
+| チェーン | 現在の順序 |
+|---|---|
+| `RADIO_AGENTS` | `local` → `codex:deepseek-v4-flash-free` → `codex:openrouter/free` → `codex:amd-token-factory-deepseek-v4-flash` → `codex:deepseek-v4-flash` → `codex:minimax-m3` |
+| `COMMENT_AGENTS` | `local` → `codex:deepseek-v4-flash-free` → `codex:openrouter/free` → `codex:amd-token-factory-deepseek-v4-flash` → `codex:deepseek-v4-flash` → `codex:minimax-m3` |
+
+- `codex:openrouter/free` は OpenRouter 公式の「無料モデルをランダムに選ぶ」ルーター
+  (`openrouter/free`)。`codex:amd-token-factory-deepseek-v4-flash` は AMD Token Factory
+  経由の DeepSeek V4 Flash。どちらも無料/クォータ制の枠のため、上位が失敗した場合のみ
+  実際に呼ばれる。
+- `MODEL_IMPROVE` (戦略改善ループ) は `codex:deepseek-v4-flash` 固定で
+  `MODEL_FALLBACK_IMPROVE=disabled`（意図的にフォールバック無し）であり、上記チェーンとは
+  無関係。
+- 各モデルの実接続先・API キー参照は VM `/home/ubuntu/litellm.yaml` /
+  `/home/ubuntu/.config/soren-litellm.env`（git 管理外、秘密鍵につきここには書かない）。
+  健全性は `curl http://127.0.0.1:4100/health`（VM 上 or SSH 経由）で確認できる。
+- 詳細な変更履歴・検証ログは docich `handoff.md` §14 を参照。この表はスナップショットであり、
+  soviet_now 側の運用変更で随時ズレうる（正は常に VM の `.env`/`litellm.yaml`）。
+
+## AI モデルラダー (改善ループ / ラジオ pre-pass、参考情報)
+
+上記の RADIO_AGENTS/COMMENT_AGENTS とは別に、改善ループ (`eloop_improve.sh` の
+ANALYZE/IMPLEMENT/FIX/REVIEW) とラジオ pre-pass (事前調査) にもモデルフォールバックが
+ある。実体は VM `soren/core/config.sh`（`eloop_lib.sh` が読むのはこちらで、リポジトリ内に
+同名で存在する古い `config.sh` ではない点に注意）:
 
 ```text
-codex:deepseek-v4-flash-free → codex:openrouter/free → codex:deepseek-v4-flash → codex:minimax-m3
+MODEL_IMPROVE_LIST (既定) = codex:deepseek-v4-flash-free → codex:openrouter/free →
+                             codex:deepseek-v4-flash → codex:minimax-m3
+RADIO_PREPASS_AGENTS (既定) = 同上 (local を除いた同じ4段)
 ```
 
-- pre-pass は `RADIO_PREPASS_AGENTS`、改善ループは `MODEL_IMPROVE_LIST` で上書きできる
-  (既定値は上記の 4 段)。いずれも `ai_generate_list` / `run_ai_list` が順に試行し、
-  レートリミット時は該当モデルだけバックオフして次へ進む。
-- 詳細は soviet_now 側の `broadcast/radio_engine.sh`・`strategy/ai.sh`・`core/config.sh`
-  を一次情報として参照 (記載が食い違う場合は repo 側が正しい)。
+- 2026-08-19 時点でどちらにも `amd-token-factory` は**含めていない**（今回のユーザー依頼は
+  RADIO_AGENTS/COMMENT_AGENTS への追加のみ。この2つへ追加するかは別途要判断）
+- **未解決の疑問（要調査、今回は深追いしていない）**: `radio_engine.sh` の実際の pre-pass
+  呼び出しは `radio_prepass_agent="${RADIO_MAIN_PREPASS_AGENT:-codex:deepseek-v4-flash}"`
+  という**単一モデル**（複数形の `RADIO_PREPASS_AGENTS` ではない）を単発呼び出ししている
+  ように見えた。`RADIO_PREPASS_AGENTS`（複数形・ラダー）が実際にどこから参照されているかは
+  今回のセッションでは特定できていない。次に触るときはまずここを確認すること
+- `MODEL_IMPROVE_LIST` は improve_daemon.log の `[ANALYZE(1)] primary OK` 等のログで
+  改善ループ自体が稼働していることは確認したが、ログには `primary` としか出ず、実際に
+  どのモデル名で成功したかまでは today's 実測では確認していない
 
 ## 関連ドキュメント
 
