@@ -61,6 +61,22 @@ viewer 専用として動く。`binary = "auto"` は `chromium` /
 (選択肢: snap 版 chromium の導入、または soren の Playwright chromium
 (`~/.cache/ms-playwright/`) を `[browser] binary` に指定して共用する)。
 
+## AI モデルラダー (ラジオ pre-pass / 改善ループ)
+
+soviet_now の AI 呼び出しは複数モデルへの多段フォールバック (バックオフ付き) を持つ。
+ラジオ本文生成は `RADIO_AGENTS` (local を含む) を使い、**pre-pass (事前調査) と
+Codex 改善ループは local を除いた以下の 4 段ラダー**を順に試行する:
+
+```text
+codex:deepseek-v4-flash-free → codex:openrouter/free → codex:deepseek-v4-flash → codex:minimax-m3
+```
+
+- pre-pass は `RADIO_PREPASS_AGENTS`、改善ループは `MODEL_IMPROVE_LIST` で上書きできる
+  (既定値は上記の 4 段)。いずれも `ai_generate_list` / `run_ai_list` が順に試行し、
+  レートリミット時は該当モデルだけバックオフして次へ進む。
+- 詳細は soviet_now 側の `broadcast/radio_engine.sh`・`strategy/ai.sh`・`core/config.sh`
+  を一次情報として参照 (記載が食い違う場合は repo 側が正しい)。
+
 ## 関連ドキュメント
 
 - [docs/games/sorengame.md](https://github.com/azumag/docich/blob/main/docs/games/sorengame.md) — 本ページの詳細版
