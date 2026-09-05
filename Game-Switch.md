@@ -96,7 +96,6 @@ state_dir 下 `logs/game_switch.log` に JSON 行で追記する (phase 遷移�
 `key=value` 形式・長いトークン)、機密がログへ流れない。receipt の canonical 表現は生のまま。
 
 ## legacy からの移行
-
 coordinator 導入前の旧 runtime は「固定名の `game` / `agent` window + `docich-game` session +
 `run/current_game`」で管理していた。移行は:
 
@@ -121,6 +120,18 @@ idle なら「復旧は不要でした」で成功 (終了コード 0)。canonic
 できない場合は traceback ではなくユーザー向けエラー (終了コード 2) で fail-closed する。
 watchdog からの自動復旧は `docich restart` (こちらはゲームの再起動) の役割分担。
 
+## draining（試合境界待ち）と Soren 側の受け口
+
+`require_round_boundary = true` のゲームへの切替は、旧ゲームを **draining** フェーズで
+試合完走まで待つ。writer lock は解放され、agent は入力を継続する。CLI ゲーム
+（Robots 等）の自然終了プロンプト（`Another game?`）のみを境界とし、`Really quit?`
+は誤認しない（観測のみ・timeout で fail-closed・強制終了なし）。スコアは ack 前に
+`round_boundary_result.json` へ原子保存する。
+
+境界を ack した後の**資源停止は Soren 側の二相ハンドオーバー**で行う: boundary では
+次ゲームだけを保留し、coordinator の明示 stop 制御後に共有表示 readiness gate を通って
+から不可逆な Unity Quit へ進む。詳細は [[ゲームライフサイクル|Game-Lifecycle]]。
+
 ## 既知の制限
 
 - **replace モードのみ実装** (旧を止めてから新を起動)。parallel 切替 (新を先に起動してから
@@ -129,6 +140,7 @@ watchdog からの自動復旧は `docich restart` (こちらはゲームの再�
   `cli` (nethack) は実機検証済み。
 - VM (Oracle ARM) への反映は 2026-09-04 済み。`doctor` / `status --json` が正常動作することを
   実機確認している (詳細: `handoff.md`)。
+
 # 表示の共通規則
 
 ゲーム切替では[ゲーム映像の表示ルール](Game-Presentation)を必ず適用します。元のゲーム描画サイズを維持し、配信映像だけを縦横比維持・黒帯付きで960×540へ収めます。ステータス枠・通知枠の位置と大きさは変更しません。
