@@ -13,6 +13,12 @@ Tailscale (tailnet) 経由で安全に公開する想定の機能である。
 - **Chains**: チェーン 6 種の表示・編集 (先頭が最優先、失敗時に次へフォールバック)
   - `AI_COMMON_AGENTS` (共通原典) / `MODEL_IMPROVE_LIST` / `RADIO_AGENTS` /
     `RADIO_PREPASS_AGENTS` / `COMMENT_AGENTS` / `COMMENT_TRANSLATION_AGENTS`
+  - 各行の ⏸ でモデルを一時停止できる。停止中のモデルは順序と位置を保ったまま
+    保存時に本体チェーンから除外され (ランタイムは通常のフォールバックとして扱う)、
+    ▶ で同じ位置へ復帰する。最後の 1 件は停止できない (空 = 継承扱いを防ぐ)
+  - 停止位置は webui 専用キー `<CHAIN>_PAUSED` (`index:agent` のカンマ区切り、
+    index は停止前のチェーン内位置) として .env に保存される。ランタイムは
+    `*_PAUSED` を参照しない (停止はチェーン値からの除外で完結する)
 - **Backoff**: モデル別バックオフ設定 (`AI_BACKOFF_SEC_ITEMS`, `AI_AGENT_BACKOFF_SEC`,
   `AI_BACKOFF_FAILURE_SEC`) の編集と、稼働中 backoff ファイル
   (`tmp/state/ai_backoff/<sanitized>`) の残り時間表示・個別クリア・全クリア
@@ -40,9 +46,27 @@ systemd --user で常駐させる場合 (雛形 `scripts/systemd/docich-webui.se
 ```bash
 sed "s|__DOCICH_ROOT__|$(pwd)|g" scripts/systemd/docich-webui.service \
   > ~/.config/systemd/user/docich-webui.service
+# (任意) Tailscale 経由の mutation 用 allowlist。無くても起動する
+mkdir -p ~/.config/docich
+echo 'DOCICH_WEBUI_ALLOWED_ORIGINS=https://<hostname>.<tailnet>.ts.net' > ~/.config/docich/webui.env
+chmod 600 ~/.config/docich/webui.env
 systemctl --user daemon-reload
 systemctl --user enable --now docich-webui.service
 ```
+
+**コード更新の反映**: 常駐プロセスなので、docich を deploy して
+`src/docich/webui.py` が更新されても再起動するまで旧 UI が配信される。
+owner-only の `restart_webui` operation で固定 unit だけを再起動する:
+
+```bash
+gh workflow run "VM operations" --repo azumag/docich --ref main \
+  -f operation=restart_webui -f target=production -f ref=main -f confirm=production
+```
+
+この operation は「unit が active」だけでなく、**配信中の HTML がデプロイ済み
+`INDEX_HTML` と一致するまで成功にしない**ため、別プロセスがポートを掴んで旧 UI を
+出し続けるケースも検出される（失敗時は step の終了コードで理由が分かる。定義は
+`ops/vm_actions/README.md`）。
 
 **重要**: 本番 VM で docich のサブモジュール (games/soviet_now) とは別に
 `/home/ubuntu/soren` を運用している場合、`--soren-root /home/ubuntu/soren` を必ず明示する
@@ -96,6 +120,8 @@ read_only = false         # true で閲覧専用
   - `PEAK_HOURS_TZ` は IANA 名のみ (`$(...)` 等のシェル構文は 400 で拒否)
   - 空白を含む値 (`AI_BACKOFF_SEC_ITEMS`) はダブルクォートで書き出し (source 時に壊れない)
   - ブール値は `0`/`1` のみ (ランタイムが `"1"` 判定のため)
+  - `<CHAIN>_PAUSED` は `index:agent` 形式のみ (index は 0..999、agent は `AGENT_RE`、
+    過多は 400 で拒否。同一 agent の複数エントリはチェーン内重複の位置記録として有効)
 - `.env` 更新は原子書き込み: バックアップ (`.env.bak.<ns>`) → 一時ファイル →
   `os.replace` → `chmod 600`。同時編集は mtime 比較で 409 (conflict) を返す。
 
@@ -117,9 +143,9 @@ read_only = false         # true で閲覧専用
 
 ## 本番 VM での導入状況 (2026-08-20)
 
-- systemd --user `docich-webui.service` (`ExecStart` に `--soren-root /home/ubuntu/soren`)
+- systemd --user `docich-webui.service`（`ExecStart` は `bin/docich --config config/docich.soren-live.toml webui --soren-root /home/ubuntu/soren`。`--config` が無いと既定の `config/docich.toml`（state_dir=`run`）を読み、Corners タブが本番の `run-soren-live` ではなく空の state を表示する。2026-09-23 に修正）
 - `sudo tailscale serve --bg --https=443 http://127.0.0.1:8787`
-- 公開 URL: `https://<hostname>.<tailnet>.ts.net/` (実値は秘匿運用のため非公開。`webui.allowed_origins` には `DOCICH_WEBUI_ALLOWED_ORIGINS` 環境変数で指定する)
+- 公開 URL: `https://<hostname>.<tailnet>.ts.net/` (実値は秘匿運用のため非公開。`webui.allowed_origins` には `DOCICH_WEBUI_ALLOWED_ORIGINS` 環境変数で指定する。unit は `EnvironmentFile=-%h/.config/docich/webui.env` で読み込む)
 - 検証実績: 設定の読み書き / worker reload / backoff 表示・クリア / 統計表示を実測確認済み
 
 詳細は `src/docich/webui.py` の docstring を参照。
