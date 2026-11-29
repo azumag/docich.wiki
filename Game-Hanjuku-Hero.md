@@ -77,6 +77,7 @@ README・チャート概要・進行中ステージのチャートが毎サイ�
 
 ## 詳細
 
+- [[半熟英雄 暗黙の状態マシン一覧|Hanjuku-Implicit-State-Machines]] — bot 内の全34系統の暗黙状態マシンと状態キー移行状況の監査一覧
 - [docs/games/hanjuku-hero.md](https://github.com/azumag/docich/blob/main/docs/games/hanjuku-hero.md) — ROM 配置・コア選択・トラブルシュートの全文
 - [docs/architecture.md](https://github.com/azumag/docich/blob/main/docs/architecture.md) §4.1・§9 — 設計の裏付け
 - [[アーキテクチャ|Architecture]] — wiki 側の設計ダイジェスト

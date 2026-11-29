@@ -61,7 +61,7 @@ HANJUKU_CODE_ROOT=/Users/azumag/work/docich/.worktrees/hanjuku-local-main \
 HANJUKU_GENERATION=1190 \
 HANJUKU_SRAM_OUT=/Users/azumag/work/docich/tmp/hanjuku-local/saves/prod1190.srm \
 HANJUKU_INPROC=1 \
-HANJUKU_CORE=/Users/azumag/work/docich/tmp/hanjuku-local/cores_arm64/snes9x_libretro.dylib \
+HANJUKU_CORE=/Users/azumag/work/docich/tmp/hanjuku-local/cores_161/snes9x_libretro.dylib \
 HANJUKU_ROM=/Users/azumag/work/docich/games/roms/hanjuku-hero.sfc \
 HANJUKU_SAVE_EVERY=10 \
 HANJUKU_STATE=/Users/azumag/work/docich/tmp/hanjuku-local/states/prod1190.state \
@@ -82,8 +82,8 @@ nohup python3 tmp/hanjuku-local/core_driver.py --fast >> tmp/hanjuku-local/prod1
 |---|---|---|
 | `HANJUKU_CODE_ROOT` | `/Users/azumag/work/docich` | bot ソースのルート。**worktree を使うときは必ずここを切り替える**。 |
 | `HANJUKU_RUNTIME` | `run-local/runtimes/<RUNTIME_ID>` | 観測・判断ログ・スクショの出力先。 |
-| `HANJUKU_RUNTIME_ID` | `g1163-42bfb85e` | 実行ID。`hanjuku_run` の identity に載る。 |
-| `HANJUKU_GENERATION` | `1163` | 世代番号。 |
+| `HANJUKU_RUNTIME_ID` | `g1-00000000` | 実行ID。`hanjuku_run` の identity に載る。 |
+| `HANJUKU_GENERATION` | `1` | 世代番号。 |
 | `HANJUKU_LEASE` | サンプル値 | リースID（実行の同一性）。 |
 | `HANJUKU_STATE` | `tmp/hanjuku-local/states/hanjuku-hero.state` | セーブステート（`retro_serialize`）。 |
 | `HANJUKU_SAVE_EVERY` | `10` | 90 フレーム×この値ごとに state を保存（既定で約 900 フレーム毎）。 |
@@ -217,65 +217,15 @@ HANJUKU_SRAM_IN=/Users/azumag/work/docich/tmp/hanjuku-local/saves/prod1190.srm \
 7. **ドライバ/ビューアは未追跡の tmp ツール**。`git clean` や `tmp` の掃除で消さない。別途バックアップを
    取るなら `tmp/hanjuku-local/*.py` をコピーする。
 
-## 7. 現況（2026-11-17 18:3x JST 時点）
+## 7. 現況（2026-11-16 13:40 JST 時点）
 
-- ビューア: 稼働中（`http://127.0.0.1:8765/`、tailscale 側も 200）。
-- ドライバ: **稼働中**。v1000（main `aee2f1564`）で、第11話 month 58-7 を継続中。
-- 同日の進行: 第9話クリア（17:39）→ 第10話クリア（18:11）→ 第11話。第9話はローカルで約30分。
-- 付随プロセス: `tmp/hanjuku-local/monitor.py` が 15 秒毎に
-  `tmp/hanjuku-local/monitor/snapshots.jsonl` へ phase/step/月/停滞秒/判断理由を追記（§8 の監視に使う）。
-- 再開するときは §5 と §6.8（2026-11-17 実測の追記）を先に読むこと。
+- ビューア: 稼働中（pid 2829、`http://127.0.0.1:8765/`）。
+- ドライバ: **停止中**。11:14 に `[drv] terminal: True`（タイトル復帰を terminal と判定）で正常終了し、
+  state はタイトル画面で保存（`tmp/hanjuku-local/states/prod1190.state`、`.prev` は 05:02 のもの）。
+- 最後に観測できた進行: 第9話 month 70-5、captured `タオ/ハヤク`（サヌトは 8 時間の間に失陥）。
+- 再開するときは §5 の「タイトルに落ちたときの復帰」を先に読み、**blind な START 連打をしない**こと。
 
-### 2026-11-17 の実測メモ（復旧で踏んだ罠）
-
-1. **コアは `cores_arm64` を使う**。`cores_161` に切り替えると `retro_unserialize` が False を返し、
-   state から復帰できない（タイトル/新規ブートに落ちる）。
-2. **古い terminal と停滞時計を消してから再開する**。`hanjuku_run.json` に
-   `terminal_reason` / `terminal_candidate` や古い `unchanged_since` が残っていると、1観測目で
-   `screen_stalled` terminal になりドライバが即終了する。再開前に次を現在値へ戻す（数値であること）:
-   `terminal_reason=null` / `terminal_candidate=null` / `terminal_evidence=null` /
-   `unchanged_since=now(monotonic)` / `unchanged_seconds=0` / `frame_unchanged_since=now` /
-   `title_since=now` / `title_count=0` / `last_input_monotonic=now` /
-   `last_input_observations=observations`。
-   既存 `hanjuku_run.json` は `.bak-<日時>` へコピーしてから編集する（オペレータ操作の記録を残す）。
-3. **runtime は `HANJUKU_CODE_ROOT` の中に置く**。外に置くと bot が
-   `invalid runtime`（`relative_to(ROOT)` が3要素でない）で判断不能になり、無入力のまま進む。
-4. **worktree 追随は「ドライバ用 worktree の HEAD を detached で切り替える」**のが安全。
-   `HANJUKU_CODE_ROOT` を別 worktree へ向けると 3. に当たるため、検証したい commit を
-   `.worktrees/hanjuku-local-main` で `git checkout --detach <sha>` してから再起動する。
-5. **タイトル復帰は「中身のある `.srm`」があれば可能**（2026-11-17 実測）。
-   タイトル画面の文字は `スクウェア19921992` のみでメニュー項目は画像（読めない）が、
-   セーブが有効なら次の入力列でロードできる（実測: セーブ1 = だい11わ 57ねん9のつき）:
-
-   | 入力 | 画面 |
-   |---|---|
-   | Start | メニュー（NEWGAME 等） |
-   | A | `どれをロードなされますかな?` ＋ `ーセーブ1ーだい11わ …` |
-   | A | `このデータをロードするのですな? うむッ! / いかんッ!` |
-   | A | 遷移（画面は空） |
-   | A | 先発隊ピッカー `…どのしょうぐんを せんぱつたいに くわえますか` ＝ **ロード完了** |
-
-   逆に **`.srm` が全ゼロ（セーブ無し）だと、同じ A が NEWGAME を確定**し、導入文
-   `ひとりのゆうしゃが でんせつのけんを てに …` と名前入力へ進む（＝新規ゲーム）。
-   したがって再開前にかならず `.srm` が非ゼロか確認する。実例: `prod1190.srm` は 8192 バイト
-   すべてゼロで「セーブがある」と誤認しやすい（`g1190-ch9run.srm` は `HAN2…` で非ゼロ）。
-   ドライバの `HANJUKU_LOAD_FLOW=1` はこの実測列（Start→A×5）を送り、各確定後に画面を読む:
-   - 新規ゲームの導入文や名前入力を検出したら **その場で停止**し、**バッテリーSRAMを書き戻さない**（exit 3）。
-   - 先発隊ピッカー／`HP` 行を確認したらロード成功として本ループへ入る。
-   - タイトルメニューのままなら exit 2（それ以上 A を押さない）。
-6. ドライバの `.state.prev` は**停止時のみ**更新される。クラッシュ時は `HANJUKU_SAVE_EVERY`
-   間隔の `.state` が最後のセーブなので、`.prev` だけでなく作業用に別名コピーを取っておくとよい。
-
-### タイトル復帰（bot 側 v1000 の挙動）
-
-bot 側は v1000（PR #4438）で次を実装済み:
-
-- タイトルの「つづき」再試行（down→wait→A）は **タイトル滞在ごと**に数え直す
-  （field/field_menu/battle/battle_intro を観測したら破棄）。
-- 章が確定しているランでは、再試行が尽きても **START を送らず保留**し `title_continue_exhausted` を記録。
-- タイトルのフェード（`title_or_intro`）もタイトル滞在中は同じ分岐で扱う（汎用Aで新規ゲームへ進ませない）。
-
-### タイトル復帰を恒久化する改善案（follow-up 候補・旧メモ）
+### タイトル復帰を恒久化する改善案（follow-up 候補）
 
 現状は「タイトル復帰」を terminal として確定するとドライバが bot の判断を経ずに終了するため、
 v922 で追加したタイトル分岐（down+wait+A＝つづき）が走る前に止まり得る。改善案:

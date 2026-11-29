@@ -15,6 +15,7 @@
 - [[対応ゲーム|Games]]
 - [[半熟英雄 (SFC)|Game-Hanjuku-Hero]]
 - [[半熟英雄 ローカル ドライバ/ビューア運用|Hanjuku-Local-Driver-Viewer]]
+- [[半熟英雄 暗黙の状態マシン一覧|Hanjuku-Implicit-State-Machines]]
 - [[NetHack|Game-NetHack]]
 - [[soren game|Game-Sorengame]]
 
