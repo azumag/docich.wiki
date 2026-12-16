@@ -97,13 +97,9 @@ opencode-go:muse-spark-1.2-contributor
   codex 経由では受け付けない。チェーン末尾の最終フォールバック枠（`opencode:` だと zen 側の free 枠と衝突し Model not found になる）。
 - **opencode-go の無料枠 (2026-10-01 追加)**: `opencode-go:longcat-2.5-preview-free` /
   `opencode-go:space-bunny-free` は models.dev と `opencode models opencode-go` で
-  cost 0 の実在モデル。docich 側の webui 既定チェーン 3 本 (`AI_COMMON_AGENTS` /
-  `MODEL_IMPROVE_LIST` / `PEAK_HOURS_AGENT_PREFERENCE`)、live profile の
-  `retro_corner.improve_agents` / `paper_corner.script_agents` /
-  `paper_corner.improve_agents`、`config/games/hanjuku-hero.toml` の
-  `hanjuku.chart_adjust.agents` に、有料 `opencode-go` より前の無料枠として加えた。
-  `AI_BACKOFF_SEC_ITEMS` にも 1日 backoff を入れて 429 連打を止める。
-  VM の `.env` に値が設定されていればそちらが優先される（既定値は webui の表示・空のとき）。
+  cost 0 の実在モデル。オーナー決定により、シェル系の既定からは 2026-12-12 に、docich の TOML
+  チェーンからは 2026-12-14 に除外した。生成物の `config/games/hanjuku-speedrun.toml` には
+  再生成まで残るため、`AI_BACKOFF_SEC_ITEMS` と `llm/backoff.py` の 1日 backoff は維持している。
 - **`Mimo-v2.6-flash` 追加 (2026-10-12、PR #1003)**: docich 側の既定チェーン
   (`src/docich/webui_resources/defaults.json` の `AI_COMMON_AGENTS` / `MODEL_IMPROVE_LIST` /
   `PEAK_HOURS_AGENT_PREFERENCE`、live profile の `paper_corner.script_agents`、
