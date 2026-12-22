@@ -101,7 +101,7 @@ soviet_now 側のワーカーがそれらを呼び出す。
 
 ## チャットコマンドと視聴者参加
 
-- `!timetable`: 自動コーナーの一巡予定（`timetable.json`）だけを読んで返す。120秒の全体
+- `!rotation`: 自動コーナーの一巡予定（`timetable.json`）だけを読んで返す。120秒の全体
   cooldown と同一メッセージIDの重複抑止があり、GameSwitchやpuyo slotの有無に依存しない。
 - `!civ focus <query>` / `!civ watch <query>` / `!文明注目 <query>` / `!civ clear` /
   `!文明解除`: AI文明観察日記の注目対象を最新優先で更新する。通常のコーナー実行中でも使える。
