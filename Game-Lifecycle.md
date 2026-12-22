@@ -4,6 +4,9 @@
 ハンドオーバー機構。[[ゲーム切替機構|Game-Switch]]（docich 側 coordinator）から見た
 Soren 側の受け口と、Soren 側で完結する停止・復帰の契約をまとめる。
 
+裏進行（yield）の対象コーナーではソ連ゲームを停止せず、本ページのハンドオーバーを使わない
+（[[soren game|Game-Sorengame]]）。
+
 一次実装: soviet_now `lib/game_lifecycle.{py,mjs,sh}`（broker）、`soviet_local.mjs`
 （bridge 停止経路）、`eloop.sh` / `soren_loop.sh`（park hook）、`soviet_watchdog.sh` /
 `start_all.sh`（抑止）。2026-09-05 に本番反映済み（branch `codex/game-lifecycle`
@@ -14,7 +17,7 @@ Soren 側の受け口と、Soren 側で完結する停止・復帰の契約を�
 - **ゲーム固有（停止対象）**: ゲーム実行・描画・操作AI・改善ループ・ゲーム専用監視
   （bridge `soviet_local.mjs` / `soren_loop.sh` / `soviet_watchdog.sh` / BGM/SE 子プロセス / ゲーム Chromium）
 - **共通（停止しない）**: 通知枠・ステータス枠・配信エンコーダ・共通音声・切替管理
-  （`soren-shared-overlay.service` / `direct_stream` / ffmpeg / audio worker / radio・chat worker）
+  （`docich-shared-overlay.service` / `docich-stream.service` / ffmpeg / audio worker / radio・chat worker）
 
 ゲームの停止・再起動が共通基盤へ波 spread しないことが検証条件。`soren-runtime.service`
 全体の再起動は配信基盤変更時のみで、ゲーム切替のために行わない。
@@ -135,18 +138,23 @@ deadline が切れるまで再起動しない）。
 また合成ゲームの試合長が短いと `turns=0` で phantom 復旧（bridge 再起動）が発火する
 ため、試合長は runner の最初の決定（turns>=1）より長くする。
 
-## 本番構成（2026-09-05 時点）
+## 本番構成
 
-- `soren-shared-overlay.service`（systemd・独立）: `shared_overlay.mjs` を専用
-  Xvfb(`:98`) + **xfwm4 必須**（WM がないと Chromium の outer が 1279x719 になり
-  visible-window 契約が不通）で起動、`:8092/healthz` を公開。
-  - twica proxy はゲーム bridge（18080）と衝突するため、サービスは
-    `SOREN_DIRECT_TWICA_PROXY_PORT=18081` を強制。
-  - systemd 環境では `HOME` / `XDG_RUNTIME_DIR` の補完が必要（無いと window 幾何が
-    ずれて契約不通）。
-- `.env` `SOREN_GAME_LIFECYCLE_SHARED_OVERLAY=1` で bridge の readiness gate を有効化。
-- 配信映像は従来どおりゲームページ内描画（見た目不変）。映像面を共有オーバーレイに
-  切替（ゲーム窓 960x540 実ウィンドウ化 + :99 重畳）は後続作業。
+- 共通オーバーレイは `docich-shared-overlay.service`（旧 `soren-shared-overlay.service` から
+  移行済み）が所有する。`overlays/shared_overlay.mjs` を `:99` に重ね、`:8092/healthz` と
+  `/__soren_overlay/broadcast/state` を公開する。PlaywrightのChromiumを専用プロセスで動かし、
+  共有レール・サイドバー・`nextCorner` を描く。
+  - 旧構成では専用Xvfb(`:98`) + xfwm4 が必要だったが、現行は `:99` へattachする。
+  - twica proxy はゲーム bridge（18080）と衝突するため、
+    `SOREN_DIRECT_TWICA_PROXY_PORT=18081` を強制する。
+  - メモリ使用量が4GiB以上なら `docich-shared-overlay-memory-guard.timer` が6時間cooldown付きで
+    reloadする。
+- 配信エンコーダは `docich-stream.service` が唯一の所有者である（ADR 0007 段階E適用済み）。
+  ゲーム切替・コーナー開始で再起動しない。TwiCa有効時は `bin/docich-twica-ffmpeg` 経由で
+  前景を合成する。
+- `.env` `SOREN_GAME_LIFECYCLE_SHARED_OVERLAY=1` で bridge の readiness gate を有効化する。
+- 配信映像はゲームページ内描画と共有オーバーレイの重畳で構成される。ゲーム領域は
+  `(0, 90, 960, 540)`、枠の位置・サイズは変更しない（[[ゲーム映像の表示ルール|Game-Presentation]]）。
 
 ## worker 入替の手順（無停止）
 

@@ -159,28 +159,33 @@ watchdog からの自動復旧は `docich restart` (こちらはゲームの再�
 
 - **replace モードのみ実装** (旧を止めてから新を起動)。parallel 切替 (新を先に起動してから
   旧を止める) は issue #47 の設計にはあるが未実装。
-- browser / retroarch アダプタは実機 smoke 未検証 (chromium・ROM の無い環境で検証したため)。
-  `cli` (nethack) は実機検証済み。
-- VM (Oracle ARM) への反映は 2026-09-04 済み。`doctor` / `status --json` が正常動作することを
-  実機確認している (詳細: `handoff.md`)。
+- アダプタごとの実機検証範囲は環境に依存する。`cli` は実機検証済みで、`retroarch`・
+  `native`・`browser`・`soren`・`soren91` は各ゲームの受入状況に従う。CIのmock成功を
+  実機・実配信の成功と同一視しない。
+- 本番への反映はPR → CI → protected main → owner-only VM gatewayの経路で行う
+  ([[反映と監視|Deploy-and-Monitoring]])。VM上のstateを手で編集して復旧したことにしない。
 
 ## 配信カテゴリー・タイトルの連動
 
 切替先ゲームに応じて Twitch の配信カテゴリー (`game_id`) と配信タイトルを切り替える。
-Twitch のカテゴリーは IGDB が正本のため、ゲーム追加のたびに IGDB 照合を初期設定として行う。
+TwitchのカテゴリーはIGDBが正本のため、ゲーム追加のたびにIGDB照合を初期設定として行う。
 
 - ゲーム定義側: `config/games/<id>.toml` の `[twitch]` テーブル
   (`category_id` / `category_name` / `title_prefix`)。`[twitch]` 無しのゲーム追加は不可
   (`tests/test_twitch_game_config.py` が検出する)。
-- 更新スクリプト: `games/soviet_now/update_stream_game.sh --game <id>`
-  (タイトルは `[prefix] day<N> <activity> <strategy>`。activity 既定は handoff 由来の
-  `prompts/ops_brief.md` 1件目、strategy は `--strategy` で戦略の進捗を乗せる)。
-- IGDB 照合: `--resolve "<問合せ>"` で候補列挙 → toml へ記録 → `--verify` で一致確認。
-  対応表と手順の正本は `games/soviet_now/docs/twitch_game_sync.md`。
-- 自動フックは切替整備が一段落するまで未接続 (切替時は手動実行)。
-  接続先は切替成功の直後 (`switch` 成功 / broker finish 確定)。更新の失敗でゲームを
-  巻き戻さないこと。`robots.toml` 着地時は `category_id="11585"` /
-  `category_name="Robots"` / `title_prefix="[Robots]"` を入れること。
+- 更新は `games/soviet_now/update_stream_game.sh --game <id>` が行う。ゲーム切替の
+  commit後（`switch` 成功 / broker finish確定）に既存のstream-category hookが呼び、
+  カテゴリとタイトルを同じ呼び出しで更新する。更新の失敗でゲームを巻き戻さない。
+- タイトルは現在のゲーム公開名と、検証済みの進行・記録・挑戦内容を組み合わせる。
+  半熟英雄はready runtimeの世代一致と60秒以内のplaying観測があるときだけ突破話数を使い、
+  突破話数が増えたときは `--title-only` でタイトルだけを更新する。停止・終局候補・
+  曖昧な観測では過去記録や固定の挑戦文面へfallbackする。
+- commitを伴わない復帰（rollback失敗後の手動復旧、背景sorengame、previousなしのidle復帰）は、
+  `corner_rotation.tick()` 先頭の `stream_category.reconcile_stream_metadata()` が
+  best-effortで再整合する。失敗は300秒バックオフし、ローテーションを止めない。
+- IGDB照合: `--resolve "<問合せ>"` で候補列挙 → tomlへ記録 → `--verify` で一致確認。
+  対応表と手順の正本は `games/soviet_now/docs/twitch_game_sync.md`、詳細は
+  `docs/operations/stream-viewer-title.md`。
 
 # 表示の共通規則
 

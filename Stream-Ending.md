@@ -1,120 +1,87 @@
 # 配信の明示終了
 
-FFmpeg から Twitch へ RTMP 配信している環境で、配信を止める際に FFmpeg や通信を
-単純に強制切断すると、Twitch 側が「意図的な終了」ではなく「回線断」と判断し、
-配信がすぐ OFF LINE にならない問題がある。ここでは FFmpeg を **kill せず正常終了**
-させ、RTMP の終了処理 (`FCUnpublish` / `deleteStream`) を確実に走らせる方法をまとめる。
+FFmpegからTwitchへRTMP配信している環境で、配信を止める際にFFmpegや通信を単純に強制切断すると、
+Twitch側が「意図的な終了」ではなく「回線断」と判断し、配信がすぐOFF LINEにならない問題がある。
+ここではFFmpegをkillせず正常終了させ、RTMPの終了処理（`FCUnpublish` / `deleteStream`）を
+確実に走らせる方法をまとめる。
 
-> これは Soren 本番 (`soviet_now` の `lib/direct_stream.py`) で実装・実測した手順を
-> docich の知見として共有したものである。docich 自体の停止コマンド
-> (`docich stop` / `docich down`) が内部で何をしているかは「運用」を見てほしい。
+本番の配信エンコーダは `docich-stream.service` が所有する。
+詳細は [[配信基盤|Streaming]] と `docs/adr/0007-direct-stream-single-owner-supervisor.md` を参照する。
 
-## なぜ FFmpeg に `q` を送るのか
+## なぜFFmpegに `q` を送るのか
 
-FFmpeg は通常コンソール入力を監視しており、**stdin に `q` を送ると正常終了する**。
-この正常終了処理の中で RTMP 出力が `rtmp_close()` され、送信側ストリームに対して
+FFmpegは通常コンソール入力を監視しており、stdinに `q` を送ると正常終了する。
+この正常終了処理の中でRTMP出力が `rtmp_close()` され、送信側ストリームに対して
+`FCUnpublish`（サーバー側にストリームの破棄を通知）と `deleteStream`（RTMPストリームを削除）が
+生成・送信される。これがTwitch側に「配信終了」として伝わり、即座にOFF LINEになる。
 
-- `FCUnpublish` (サーバー側にストリームの破棄を通知)
-- `deleteStream` (RTMP ストリームを削除)
+`kill -9` / SIGKILL / ソケットだけ閉じる等で強制終了するとこの正常終了処理が飛ばされ、
+Twitchは「回線断」とみなす。Disconnect Protection等の待ち時間が発生し、LIVE状態が
+長く残る原因になる。
 
-が生成・送信される。これが Twitch 側に「配信終了」として伝わり、即座に OFF LINE になる。
+## 停止シーケンス
 
-一方、`kill -9` / SIGKILL / ソケットだけ閉じる等で強制終了すると、この正常終了処理が
-飛ばされ、Twitch は「回線断」とみなす。Disconnect Protection 等の待ち時間が発生し、
-LIVE 状態が長く残る原因になる。
+`docich.stream_supervisor` の停止処理は次の順で行う。
 
-## 停止シーケンス（優先順位）
+1. **stdinに `q` を送る**。`q` の猶予は15秒。
+2. 終了しなければ **SIGINT** を送る。猶予は15秒。
+3. それでも終了しなければ **SIGKILL** を送る（最終フォールバックのみ）。
 
-1. **stdin に `q` を送る** (第一選択)
-2. 一定時間終了しなければ **SIGINT** (または SIGTERM)
-3. それでも終了しなければ **SIGKILL** (最終フォールバックのみ)
+`docich-stream.service` は `KillSignal=SIGTERM`、`TimeoutStopSec=45`、`KillMode=mixed` で、
+停止予算（`q` 15秒 + SIGINT 15秒）に余裕を残してSIGKILLへ進む。
+`KillMode=mixed` により、スーパーバイザーが落ちてもcgroup内の孤児FFmpegを残さない。
 
-```pseudo
-async function stopStream() {
-    if (!ffmpegProcess) return;
+### stdinを利用できる条件
 
-    // 1. FFmpeg へ正常終了要求
-    ffmpegProcess.stdin.write("q\n");
+`q` を使うには、FFmpegを `-nostdin` なしで起動し、stdin pipeを保持している必要がある。
+docichのエンコーダはその構成で起動する。停止対象は
+`docich.stream_supervisor ... run` のコマンドラインを持つランナーだけであり、
+別実装のランナーを誤って止めない。
 
-    // 2. プロセスの正常終了を待つ
-    if (await waitForExit(qTimeout)) return;
+## 本番での停止・再開（docich所有）
 
-    // 3. 応答しない場合のみ SIGTERM 等
-    sendSIGTERM(ffmpegProcess);
-    if (await waitForExit(timeout)) return;
+本番では `DOCICH_STREAM_OWNER=docich` で `docich-stream.service` がエンコーダを所有する。
+意図的な停止・再開は次のいずれかを使う。
 
-    // 4. 最終手段のみ強制終了
-    sendSIGKILL(ffmpegProcess);
-}
-```
+- **WebUIのStreamタブ**: 「配信停止」は `tmp/state/docich_stream.paused` を作ってランナーを
+  止め、「配信開始」はマーカーを消して `Restart=always` の再起動を待つ。
+- **正規CLI**: `python3 -m docich.stream_supervisor stop`（または `docich.stream_supervisor`
+  の停止入口）は、自分のランナーだけに停止を要求する。手動でFFmpegをkillしない。
 
-### stdin を利用できるか
+`docich-stream.service` は `Restart=always` だが、`tmp/state/docich_stream.paused` がある間は
+スーパーバイザーがロックもエンコーダも持たずに待機する。マーカーを消すと再起動して配信を再開する。
+停止・再開でゲーム・音声・共通オーバーレイのPIDを変えない。
 
-`q` を使うには次の条件が必要。
+- 旧Sorenランナー用の `tmp/state/direct_stream.paused` は、docich所有時の停止・再開には使わない。
+  旧ランナーが残っていないことを確認したうえで扱う。
+- `docich stop` / `docich down` は開発用プロファイルのゲーム・tmux停止用であり、本番の
+  配信だけを止める操作には使わない。
+- Sorenの正午監査（`games/soviet_now/workers/stream_noon_audit.sh`）は `.env` から所有者を読み直し、
+  docich所有時は `docich.stream_supervisor stop` とdocich用の停止・再開経路を使う。
+  詳細は [[配信基盤|Streaming]] の「48時間切断と正午監査」。
 
-- FFmpeg 起動時に **`-nostdin` を付けない** (付けると stdin 操作が無効化される)
-- 停止処理が FFmpeg の **stdin pipe を保持**している (PIPE で起動する)
-- **stdin をメディア入力に使っていない** (`some | ffmpeg -i pipe:0` のような構成では
-  `q` を送れないため、信号方式にフォールバック)
+## 強制終了しか使えない場合
 
-docich の `build_ffmpeg_cmd` は `-nostdin` を使っていないため、stdin を PIPE で
-起動すれば `q` で停止できる。Soren の `lib/direct_stream.py` は stdin を PIPE 化し、
-停止時に `q\n` → SIGINT → SIGKILL の順で停止するよう実装済み。
-
-## 実測結果 (Soren 本番)
-
-`lib/direct_stream.py` の `_graceful_stop_ffmpeg` で `q` を送ったところ、Twitch の
-公開 GQL (`user(login: ...) { stream }`) で確認して **約15秒で `live=False`** になった。
-強制切断の場合は Disconnect Protection の最大90秒待ちが観測されることがあり、
-`q` による正常終了はこれよりもはるかに速い。
-
-## Soren 本番 (supervisor 管理下) での注意 — paused マーカー必須
-
-`direct_stream.py stop` は FFmpeg を `q` で正常終了させるが、**Soren 本番では
-`start_all.sh --supervisor` が `direct_stream` worker を監視しており、FFmpeg が
-落ちると自動再起動する**。そのため `direct_stream.py stop` だけでは配信が復活して
-「明示終了」にならない (2026-08-18 に実測)。
-
-配信を明示的に終了・やり直す正しい手順は、**supervisor の再起動を paused マーカーで
-抑止してから `q` を送る**:
-
-```bash
-# 1. supervisor が配信 worker を再起動しないようにする
-touch /home/ubuntu/soren/tmp/state/direct_stream.paused
-
-# 2. FFmpeg へ stdin q で正常終了 (RTMP の FCUnpublish / deleteStream が走る)
-cd /home/ubuntu/soren && python3 lib/direct_stream.py stop
-
-# 3. 配信が止まったことの確認
-#    ps aux | grep -E "direct_stream.py run|libx264.*1935/soren"  → 0
-#    Twitch 公開 GQL で stream: None
-
-# 4. 再開する場合のみ paused を外す (supervisor が配信 worker を再起動)
-rm /home/ubuntu/soren/tmp/state/direct_stream.paused
-```
-
-`tmp/state/<name>.paused` は `start_all.sh` の `_worker_paused` で利用され、対応する
-worker を「起動せず・再起動せず」保持する汎用の高水準停止ゲートである。配信以外の
-worker (`radio_worker` / `audio_worker` 等) の明示保留にも同じ仕組みが使える。
+stdin pipeを保持できない構成や、FFmpegが応答しない場合はSIGINT/SIGTERMを使い、
+一定時間後にSIGKILLを最終手段とする。強制終了後にLIVEが残る場合は、FFmpeg以外の
+リレー（`soren-rtmp-relay`）・RTMPSブリッジ・自動再接続・Twitch状態反映を追加調査する。
+自動再接続が動いていると停止直後に配信が復活するため、先に一時停止マーカーで
+再起動を抑止する。
 
 ## 受け入れ条件
 
-1. 「配信終了」操作で FFmpeg を直接 kill しない。
-2. stdin が利用可能なら `q\n` で終了する。
-3. stdin が利用できない場合は SIGINT/SIGTERM を利用する。
+1. 「配信終了」操作でFFmpegを直接killしない。
+2. stdinが利用可能なら `q\n` で終了する。
+3. stdinが利用できない場合はSIGINT/SIGTERMを利用する。
 4. 一定時間終了しなかった場合のみ強制終了をフォールバックとして使用する。
-5. 正常終了時に FFmpeg プロセスが完全終了する。
-6. RTMP の正常 close 処理が呼ばれることをログ等で確認する。
-7. Twitch 上で配信が速やかに OFF LINE になるか実測する。
-8. `q` 終了でも LIVE が残る場合は、FFmpeg 以外のリレー・再接続・Twitch 状態反映
-   部分を追加調査する。
+5. 正常終了時にFFmpegプロセスが完全終了する。
+6. RTMPの正常close処理が呼ばれることをログ等で確認する。
+7. Twitch上で配信が速やかにOFF LINEになるか実測する。
+8. `q` 終了でもLIVEが残る場合は、リレー・再接続・Twitch状態反映部分を追加調査する。
 
-## docich での停止コマンドとの関係
+## 関連ページ
 
-- `docich stop`: 現在のゲーム (`game`/`agent` ウィンドウ) だけを止める。**配信は継続**。
-- `docich down`: tmux セッションごと全ウィンドウを落とす。`supervise.py` は子プロセスへ
-  SIGTERM → SIGKILL の順で停止する。
-- `docich up`: `display` / `audio` / `stream` を (無ければ) 作る。
-
-「配信だけを明示終了したい」場合は、上記の `q` 方式を stream プロセスへ適用する。詳細は
-[[日常運用|Operations]] の「停止と再起動」も参照。
+- [[配信基盤|Streaming]] — 単一所有・再接続・リレー・正午監査
+- [[WebUI]] — Streamタブの配信停止・開始
+- [[日常運用|Operations]] — 開発用プロファイルの停止・再起動との違い
+- [[トラブルシューティング|Troubleshooting]] — 配信が切れる・再接続を繰り返す
